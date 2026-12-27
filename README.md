@@ -42,10 +42,11 @@ PDFium handles and any in-memory input until `close()`.
 
 ## API notes
 
-- The initial API covers document loading, page dimensions, text extraction,
-  raster rendering, and image-to-PDF creation. General PDF editing, modifying
-  existing PDFs, annotations, forms, and PDFBox binary/source compatibility are
-  not implemented.
+- High-level helpers cover document loading, page dimensions, text extraction,
+  raster rendering, and image-to-PDF creation. For the complete low-level
+  exported PDFium C API, see [PDFium API coverage](PDFIUM-API-COVERAGE.md).
+  Dedicated PDFBox-style wrappers for general editing, annotations, forms, and
+  PDFBox binary/source compatibility are not implemented.
 - `ImageToPdf` uses installed Java ImageIO readers/writers; supported formats
   depend on the JDK and any ImageIO plugins on the classpath. Each input image
   becomes one page at one PDF point per pixel. Animated and multi-image inputs

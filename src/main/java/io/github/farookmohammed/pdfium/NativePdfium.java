@@ -29,6 +29,7 @@ final class NativePdfium {
             FILE_WRITE_LAYOUT.byteOffset(MemoryLayout.PathElement.groupElement("writeBlock"));
 
     private final Arena libraryArena;
+    private final SymbolLookup symbols;
     private final MethodHandle createNewDocument;
     private final MethodHandle newPage;
     private final MethodHandle newImageObject;
@@ -62,7 +63,7 @@ final class NativePdfium {
         String library = System.getProperty("pdfium.library", "pdfium");
         Arena arena = Arena.ofShared();
         try {
-            SymbolLookup symbols = SymbolLookup.libraryLookup(library, arena);
+            symbols = SymbolLookup.libraryLookup(library, arena);
             Linker linker = Linker.nativeLinker();
             libraryArena = arena;
             MethodHandle initLibrary = bind(linker, symbols, "FPDF_InitLibrary",
@@ -139,6 +140,14 @@ final class NativePdfium {
         MemorySegment symbol = symbols.find(name)
                 .orElseThrow(() -> new PdfiumException("PDFium is missing required symbol " + name));
         return linker.downcallHandle(symbol, descriptor);
+    }
+
+    boolean hasFunction(String name) {
+        return symbols.find(name).isPresent();
+    }
+
+    MethodHandle bindFunction(String name, FunctionDescriptor descriptor) {
+        return bind(Linker.nativeLinker(), symbols, name, descriptor);
     }
 
     int pageCount(MemorySegment document) {
