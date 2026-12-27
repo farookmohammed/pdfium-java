@@ -20,6 +20,7 @@ that enforce native-access warnings should start Java with
 
 ```java
 import io.github.farookmohammed.pdfium.PDDocument;
+import io.github.farookmohammed.pdfium.ImageToPdf;
 import io.github.farookmohammed.pdfium.PDFRenderer;
 import io.github.farookmohammed.pdfium.text.PDFTextStripper;
 import java.nio.file.Path;
@@ -29,6 +30,9 @@ try (PDDocument document = PDDocument.load(Path.of("input.pdf"))) {
     String text = new PDFTextStripper().getText(document);
     var image = new PDFRenderer(document).renderImage(0);
 }
+
+ImageToPdf.writePdf(Path.of("images.pdf"),
+        Path.of("cover.png"), Path.of("page-2.jpg"));
 ```
 
 `PDDocument.load(File)`, `PDDocument.load(Path)`, and
@@ -39,8 +43,13 @@ PDFium handles and any in-memory input until `close()`.
 ## API notes
 
 - The initial API covers document loading, page dimensions, text extraction,
-  and raster rendering. PDF editing, saving, annotations, forms, and PDFBox
-  binary/source compatibility are not implemented.
+  raster rendering, and image-to-PDF creation. General PDF editing, modifying
+  existing PDFs, annotations, forms, and PDFBox binary/source compatibility are
+  not implemented.
+- `ImageToPdf` uses installed Java ImageIO readers/writers; supported formats
+  depend on the JDK and any ImageIO plugins on the classpath. Each input image
+  becomes one page at one PDF point per pixel. Animated and multi-image inputs
+  contribute their first image only.
 - PDFium's C API is not thread-safe. Calls through this wrapper are serialized
   process-wide; do not call another PDFium binding concurrently.
 - Page indices are zero-based. Rendering returns ARGB `BufferedImage`s;
@@ -55,8 +64,8 @@ mvn test
 mvn verify
 ```
 
-Compilation and unit tests do not need native PDFium. Loading and rendering
-documents do.
+Compilation and unit tests do not need native PDFium. Loading, rendering, and
+PDF creation do.
 
 ## Maven Central release preparation
 

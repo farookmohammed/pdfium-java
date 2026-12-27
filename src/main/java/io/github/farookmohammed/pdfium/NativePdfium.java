@@ -4,10 +4,13 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.AddressLayout;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
+import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.util.concurrent.locks.ReentrantLock;
 
 final class NativePdfium {
@@ -15,8 +18,26 @@ final class NativePdfium {
     private static final AddressLayout ADDRESS = ValueLayout.ADDRESS;
     private static final ValueLayout.OfInt INT = ValueLayout.JAVA_INT;
     private static final ValueLayout.OfFloat FLOAT = ValueLayout.JAVA_FLOAT;
+    private static final ValueLayout.OfDouble DOUBLE = ValueLayout.JAVA_DOUBLE;
+    private static final ValueLayout C_LONG =
+            (ValueLayout) Linker.nativeLinker().canonicalLayouts().get("long");
+    private static final MemoryLayout FILE_WRITE_LAYOUT =
+            MemoryLayout.structLayout(INT.withName("version"),
+                    MemoryLayout.paddingLayout(ADDRESS.byteAlignment() - INT.byteSize()),
+                    ADDRESS.withName("writeBlock"));
+    private static final long WRITE_BLOCK_OFFSET =
+            FILE_WRITE_LAYOUT.byteOffset(MemoryLayout.PathElement.groupElement("writeBlock"));
 
     private final Arena libraryArena;
+    private final MethodHandle createNewDocument;
+    private final MethodHandle newPage;
+    private final MethodHandle newImageObject;
+    private final MethodHandle destroyPageObject;
+    private final MethodHandle imageSetBitmap;
+    private final MethodHandle imageSetMatrix;
+    private final MethodHandle insertPageObject;
+    private final MethodHandle generatePageContent;
+    private final MethodHandle saveAsCopy;
     private final MethodHandle loadDocument;
     private final MethodHandle loadMemoryDocument;
     private final MethodHandle getLastError;
@@ -46,6 +67,23 @@ final class NativePdfium {
             libraryArena = arena;
             MethodHandle initLibrary = bind(linker, symbols, "FPDF_InitLibrary",
                     FunctionDescriptor.ofVoid());
+            createNewDocument = bind(linker, symbols, "FPDF_CreateNewDocument",
+                    FunctionDescriptor.of(ADDRESS));
+            newPage = bind(linker, symbols, "FPDFPage_New",
+                    FunctionDescriptor.of(ADDRESS, ADDRESS, INT, DOUBLE, DOUBLE));
+            newImageObject = bind(linker, symbols, "FPDFPageObj_NewImageObj",
+                    FunctionDescriptor.of(ADDRESS, ADDRESS));
+            destroyPageObject = bind(linker, symbols, "FPDFPageObj_Destroy",
+                    FunctionDescriptor.ofVoid(ADDRESS));
+            imageSetBitmap = bind(linker, symbols, "FPDFImageObj_SetBitmap",
+                    FunctionDescriptor.of(INT, ADDRESS, INT, ADDRESS, ADDRESS));
+            imageSetMatrix = bind(linker, symbols, "FPDFImageObj_SetMatrix",
+                    FunctionDescriptor.of(INT, ADDRESS, DOUBLE, DOUBLE, DOUBLE,
+                            DOUBLE, DOUBLE, DOUBLE));
+            insertPageObject = bind(linker, symbols, "FPDFPage_InsertObject",
+                    FunctionDescriptor.ofVoid(ADDRESS, ADDRESS));
+            generatePageContent = bind(linker, symbols, "FPDFPage_GenerateContent",
+                    FunctionDescriptor.of(INT, ADDRESS));
             loadDocument = bind(linker, symbols, "FPDF_LoadDocument",
                     FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS));
             loadMemoryDocument = bind(linker, symbols, "FPDF_LoadMemDocument",
@@ -83,6 +121,8 @@ final class NativePdfium {
                     FunctionDescriptor.of(INT, ADDRESS));
             renderPage = bind(linker, symbols, "FPDF_RenderPageBitmap",
                     FunctionDescriptor.ofVoid(ADDRESS, ADDRESS, INT, INT, INT, INT, INT, INT));
+            saveAsCopy = bind(linker, symbols, "FPDF_SaveAsCopy",
+                    FunctionDescriptor.of(INT, ADDRESS, ADDRESS, C_LONG));
             initLibrary.invokeWithArguments();
         } catch (Throwable error) {
             arena.close();
@@ -103,6 +143,79 @@ final class NativePdfium {
 
     int pageCount(MemorySegment document) {
         return invokeInt(getPageCount, document);
+    }
+
+    MemorySegment createDocument() {
+        return invokeAddress(createNewDocument);
+    }
+
+    MemorySegment createPage(MemorySegment document, int pageIndex, double width, double height) {
+        return invokeAddress(newPage, document, pageIndex, width, height);
+    }
+
+    MemorySegment createImageObject(MemorySegment document) {
+        return invokeAddress(newImageObject, document);
+    }
+
+    void destroyPageObject(MemorySegment pageObject) {
+        invokeVoid(destroyPageObject, pageObject);
+    }
+
+    boolean setImageBitmap(MemorySegment imageObject, MemorySegment bitmap) {
+        return invokeInt(imageSetBitmap, MemorySegment.NULL, 0, imageObject, bitmap) != 0;
+    }
+
+    boolean setImageMatrix(MemorySegment imageObject, double width, double height) {
+        return invokeInt(imageSetMatrix, imageObject, width, 0.0, 0.0, height, 0.0, 0.0) != 0;
+    }
+
+    void insertPageObject(MemorySegment page, MemorySegment pageObject) {
+        invokeVoid(insertPageObject, page, pageObject);
+    }
+
+    boolean generatePageContent(MemorySegment page) {
+        return invokeInt(generatePageContent, page) != 0;
+    }
+
+    byte[] saveDocument(MemorySegment document) {
+        SaveBuffer output = new SaveBuffer();
+        try (Arena arena = Arena.ofConfined()) {
+            MethodHandle callback = saveCallback(output);
+            MemorySegment fileWrite = arena.allocate(FILE_WRITE_LAYOUT);
+            fileWrite.set(INT, 0, 1);
+            fileWrite.set(ADDRESS, WRITE_BLOCK_OFFSET, Linker.nativeLinker().upcallStub(
+                    callback, FunctionDescriptor.of(INT, ADDRESS, ADDRESS, C_LONG), arena));
+            int saved = invokeInt(saveAsCopy, document, fileWrite, cLongZero());
+            if (output.failure != null) {
+                throw new PdfiumException("Could not write PDF output.", output.failure);
+            }
+            if (saved == 0) {
+                throw new PdfiumException("PDFium could not save the generated PDF.");
+            }
+            return output.toByteArray();
+        }
+    }
+
+    private static Object cLongZero() {
+        if (C_LONG.carrier() == int.class) {
+            return Integer.valueOf(0);
+        }
+        return Long.valueOf(0);
+    }
+
+    private static MethodHandle saveCallback(SaveBuffer output) {
+        try {
+            if (C_LONG.carrier() == int.class) {
+                return MethodHandles.lookup().findVirtual(SaveBuffer.class, "writeBlockInt",
+                        MethodType.methodType(int.class, MemorySegment.class,
+                                MemorySegment.class, int.class)).bindTo(output);
+            }
+            return MethodHandles.lookup().findVirtual(SaveBuffer.class, "writeBlockLong",
+                    MethodType.methodType(int.class, MemorySegment.class,
+                            MemorySegment.class, long.class)).bindTo(output);
+        } catch (ReflectiveOperationException error) {
+            throw new PdfiumException("Could not create the PDFium save callback.", error);
+        }
     }
 
     MemorySegment openDocument(MemorySegment path, MemorySegment password) {
@@ -209,6 +322,39 @@ final class NativePdfium {
             handle.invokeWithArguments(arguments);
         } catch (Throwable error) {
             throw new PdfiumException("PDFium native call failed.", error);
+        }
+    }
+
+    private static final class SaveBuffer {
+        private final java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream();
+        private Throwable failure;
+
+        private int writeBlockInt(MemorySegment self, MemorySegment data, int size) {
+            return writeBlock(self, data, Integer.toUnsignedLong(size));
+        }
+
+        private int writeBlockLong(MemorySegment self, MemorySegment data, long size) {
+            return writeBlock(self, data, size);
+        }
+
+        private int writeBlock(MemorySegment self, MemorySegment data, long size) {
+            try {
+                if (size < 0 || size > Integer.MAX_VALUE) {
+                    throw new IllegalArgumentException("PDF output block is too large: " + size);
+                }
+                byte[] block = new byte[(int) size];
+                MemorySegment.copy(data.reinterpret(size), 0, MemorySegment.ofArray(block), 0,
+                        block.length);
+                output.write(block);
+                return 1;
+            } catch (Throwable error) {
+                failure = error;
+                return 0;
+            }
+        }
+
+        private byte[] toByteArray() {
+            return output.toByteArray();
         }
     }
 
